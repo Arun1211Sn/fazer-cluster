@@ -33,6 +33,17 @@ static const char *TAG = "fzc";
 static fzc_cal_t s_cal;
 static int s_data_sock = -1;
 
+/* Telemetry destination. Android's wifi stack filters broadcast and multicast
+ * frames for power saving unless the app holds a WifiManager.MulticastLock, so
+ * a broadcast cluster feed simply never arrives - proven on the bench, where
+ * unicast replies on the config port worked while not one broadcast frame did.
+ * Rather than depend on the receiver taking that lock, the client announces
+ * itself on the config port and we unicast to it. Broadcast stays as the
+ * fallback so a listener that has not announced itself still sees something. */
+static volatile uint32_t s_client_ip;      /* network order, 0 = none */
+static volatile int64_t  s_client_seen_us;
+#define CLIENT_TIMEOUT_US  10000000        /* forget a silent client after 10 s */
+
 /* ---------- calibration persistence ---------------------------------- */
 
 static void cal_defaults(fzc_cal_t *c)
@@ -117,7 +128,6 @@ static void publish_task(void *arg)
         .sin_family = AF_INET,
         .sin_port = htons(FZC_PORT_DATA),
     };
-    dst.sin_addr.s_addr = inet_addr(FZC_BROADCAST);
 
     s_data_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     int yes = 1;
@@ -143,6 +153,16 @@ static void publish_task(void *arg)
         f.gear = st.gear;
         f.odo_m = st.odo_m;
         f.crc32 = fzc_crc32(&f, sizeof(f) - sizeof(f.crc32));
+
+        /* Unicast to whoever announced itself most recently; fall back to
+         * broadcast when nobody has, so a plain listener still sees traffic. */
+        uint32_t ip = s_client_ip;
+        if (ip != 0 && (esp_timer_get_time() - s_client_seen_us) > CLIENT_TIMEOUT_US) {
+            ip = 0;
+            s_client_ip = 0;
+            ESP_LOGW(TAG, "client went quiet; back to broadcast");
+        }
+        dst.sin_addr.s_addr = ip ? ip : inet_addr(FZC_BROADCAST);
 
         int sent = sendto(s_data_sock, &f, sizeof(f), 0,
                           (struct sockaddr *)&dst, sizeof(dst));
@@ -214,6 +234,14 @@ static void config_task(void *arg)
         if (n <= 0) continue;
         buf[n] = '\0';
 
+        /* Any config message doubles as "I am here, send telemetry to me". */
+        if (from.sin_addr.s_addr != s_client_ip) {
+            ESP_LOGI(TAG, "telemetry client is now %s",
+                     inet_ntoa(from.sin_addr));
+        }
+        s_client_ip = from.sin_addr.s_addr;
+        s_client_seen_us = esp_timer_get_time();
+
         char key[32];
         long val;
         int rlen;
@@ -224,6 +252,9 @@ static void config_task(void *arg)
             } else {
                 rlen = snprintf(reply, sizeof(reply), "ERR unknown key %s\n", key);
             }
+        } else if (!strncmp(buf, "HELLO", 5)) {
+            rlen = snprintf(reply, sizeof(reply), "OK hello %s\n",
+                            inet_ntoa(from.sin_addr));
         } else if (!strncmp(buf, "SAVE", 4)) {
             cal_save(&s_cal);
             rlen = snprintf(reply, sizeof(reply), "OK saved\n");

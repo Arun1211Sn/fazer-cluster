@@ -4,3 +4,6 @@ firmware/build/
 firmware/sdkconfig
 firmware/sdkconfig.old
 *.log
+# Signing key - never publish. The build script generates one on first run.
+android/debug.keystore
+android/build/
