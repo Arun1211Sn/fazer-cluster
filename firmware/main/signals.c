@@ -107,6 +107,16 @@ void signals_init(const fzc_cal_t *cal)
     adc_oneshot_config_channel(s_adc, ADC_FUEL_CH, &ch);
 
     s_last_sample_us = esp_timer_get_time();
+
+    /* Start both pulse inputs already stale. These default to 0, and the
+     * staleness test is "now - last < STALE_US", which is trivially true while
+     * uptime is still under the stale window - so for the first second and a
+     * half after boot both signals claimed to be valid having seen no edge at
+     * all. A cluster would have shown a confident 0 km/h in exactly the case
+     * the valid bits exist to catch. */
+    s_speed_last_us = s_last_sample_us - SPEED_STALE_US - 1;
+    s_tacho_last_us = s_last_sample_us - TACHO_STALE_US - 1;
+
     ESP_LOGI(TAG, "capture up; calibrated=%d sim=%d", s_cal.calibrated, s_cal.sim);
 }
 
