@@ -1,0 +1,6 @@
+esp-idf/
+.venv/
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+*.log
