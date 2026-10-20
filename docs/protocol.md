@@ -97,3 +97,31 @@ chain from wire protocol to VHAL to cluster can be exercised on the bench with n
 bike, no transceiver and no sensors attached. This is the same trick as
 `can-demo.sh` on the Pi 5, and it is what lets the head-unit work proceed in
 parallel with the wiring.
+
+## Android will not route to this AP by default
+
+Found on the bench with a POCO M2 Pro joined to `FazerCluster`:
+
+```
+$ ip route get 192.168.4.1
+192.168.4.1 via 100.97.109.104 dev rmnet_data1 table 1011 ...
+```
+
+The AP carries no internet, so Android never marks it validated and keeps the
+mobile network as default. Traffic aimed at the ESP32 is routed out of
+`rmnet_data*` where nothing answers, and the phone will also silently **leave**
+the AP for any known network that does have internet - it rejoined the house
+Wi-Fi the moment the ESP32 reset during a reflash.
+
+Two consequences, both of which belong in the head-unit software rather than in
+a bench workaround:
+
+* The VHAL must **bind its socket to the Wi-Fi `Network` explicitly** -
+  `ConnectivityManager.requestNetwork()` with a `NetworkSpecifier` for the AP,
+  then `Network.bindSocket()` (or `bindProcessToNetwork()`). Without it the
+  cluster sits blank while the ESP32 transmits perfectly happily, which is a
+  miserable thing to debug from the symptom.
+* The head unit should hold the network request for as long as projection is
+  meant to be live, so Android does not wander back to a nicer-looking network.
+
+For bench testing, turning mobile data off and reconnecting is enough.

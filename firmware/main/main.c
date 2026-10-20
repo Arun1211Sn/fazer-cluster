@@ -6,6 +6,7 @@
  * infrastructure - no router, no DHCP, no internet - so anything that assumes a
  * network already exists is wrong on the move.
  */
+#include <errno.h>
 #include <string.h>
 
 #include "esp_event.h"
@@ -143,8 +144,19 @@ static void publish_task(void *arg)
         f.odo_m = st.odo_m;
         f.crc32 = fzc_crc32(&f, sizeof(f) - sizeof(f.crc32));
 
-        sendto(s_data_sock, &f, sizeof(f), 0,
-               (struct sockaddr *)&dst, sizeof(dst));
+        int sent = sendto(s_data_sock, &f, sizeof(f), 0,
+                          (struct sockaddr *)&dst, sizeof(dst));
+        /* A failing socket was invisible before: sendto's result was discarded,
+         * so "publishing" and "shouting into a closed fd" looked identical in
+         * the log. Report the first failure and then every 100th. */
+        if (sent < 0) {
+            static uint32_t fails;
+            if (fails == 0 || (fails % 100) == 0) {
+                ESP_LOGE(TAG, "sendto failed: errno=%d (fail #%lu)",
+                         errno, (unsigned long)fails + 1);
+            }
+            fails++;
+        }
 
         /* One decoded line a second on the console. The UDP side cannot be
          * observed without joining the AP, so this is what makes a bench test
