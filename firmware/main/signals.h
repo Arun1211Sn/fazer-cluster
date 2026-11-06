@@ -28,10 +28,15 @@ typedef struct {
     uint32_t odo_m;
     uint8_t  gear;
     uint16_t flags;
+    uint16_t battery_mv;    /* bike battery, millivolts; valid only with battery_valid */
+    bool     battery_valid;
 } fzc_state_t;
 
 void signals_init(const fzc_cal_t *cal);
 void signals_set_cal(const fzc_cal_t *cal);
+/* Battery divider ratio x1000 (e.g. 5700 for 47k over 10k); 0 leaves the battery input off,
+ * so an unwired, floating pin never reads as a voltage. */
+void signals_set_battery_divider(uint16_t div_x1000);
 
 /* Recompute from the edge counters. Call at the publish rate; it integrates
  * distance using the interval since the previous call. */

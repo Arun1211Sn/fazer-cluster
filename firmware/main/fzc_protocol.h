@@ -54,6 +54,23 @@ typedef struct __attribute__((packed)) {
     uint32_t crc32;         /* over bytes 0..27 */
 } fzc_frame_t;
 
+/* Optional trailer after crc32: a 36-byte frame. Readers of version-1 frames take the first
+ * 32 bytes and ignore it. The frame CRC does not cover it; the transport's integrity check
+ * (MFIB MAC, UDP checksum) does. */
+#define FZC_T_BATTERY_VALID  0x0001u
+
+typedef struct __attribute__((packed)) {
+    uint16_t battery_mv;    /* bike battery terminal voltage, millivolts */
+    uint16_t flags;         /* FZC_T_* */
+} fzc_trailer_t;
+
+typedef struct __attribute__((packed)) {
+    fzc_frame_t   frame;
+    fzc_trailer_t trailer;
+} fzc_frame_ext_t;
+
+_Static_assert(sizeof(fzc_frame_ext_t) == 36, "fzc_frame_ext_t must stay 36 bytes");
+
 _Static_assert(sizeof(fzc_frame_t) == 32, "fzc_frame_t must stay 32 bytes");
 
 uint32_t fzc_crc32(const void *data, uint32_t len);

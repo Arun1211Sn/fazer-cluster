@@ -75,6 +75,9 @@ static void cal_load(fzc_cal_t *c)
         ESP_LOGW(TAG, "stored calibration unreadable; using defaults");
         cal_defaults(c);
     }
+    /* Kept apart from the calibration blob, so adding it did not invalidate stored ones. */
+    uint16_t div = 0;
+    if (nvs_get_u16(h, "batt_div", &div) == ESP_OK) signals_set_battery_divider(div);
     nvs_close(h);
 }
 
@@ -141,18 +144,22 @@ static void publish_task(void *arg)
         fzc_state_t st;
         signals_sample(&st);
 
-        fzc_frame_t f = {0};
-        f.magic = FZC_MAGIC;
-        f.version = FZC_VERSION;
-        f.flags = st.flags;
-        f.seq = seq++;
-        f.uptime_ms = (uint32_t)(esp_timer_get_time() / 1000);
-        f.speed_cms = (uint16_t)(st.speed_mps * 100.0f);
-        f.rpm = st.rpm;
-        f.fuel_ml_div10 = (uint16_t)(st.fuel_ml / 10);
-        f.gear = st.gear;
-        f.odo_m = st.odo_m;
-        f.crc32 = fzc_crc32(&f, sizeof(f) - sizeof(f.crc32));
+        fzc_frame_ext_t x = {0};
+        fzc_frame_t *fp = &x.frame;
+        fp->magic = FZC_MAGIC;
+        fp->version = FZC_VERSION;
+        fp->flags = st.flags;
+        fp->seq = seq++;
+        fp->uptime_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        fp->speed_cms = (uint16_t)(st.speed_mps * 100.0f);
+        fp->rpm = st.rpm;
+        fp->fuel_ml_div10 = (uint16_t)(st.fuel_ml / 10);
+        fp->gear = st.gear;
+        fp->odo_m = st.odo_m;
+        fp->crc32 = fzc_crc32(fp, sizeof(*fp) - sizeof(fp->crc32));
+        x.trailer.battery_mv = st.battery_mv;
+        x.trailer.flags = st.battery_valid ? FZC_T_BATTERY_VALID : 0;
+        fzc_frame_t f = *fp;   /* the console line below reads the base frame */
 
         /* Unicast to whoever announced itself most recently; fall back to
          * broadcast when nobody has, so a plain listener still sees traffic. */
@@ -164,7 +171,7 @@ static void publish_task(void *arg)
         }
         dst.sin_addr.s_addr = ip ? ip : inet_addr(FZC_BROADCAST);
 
-        int sent = sendto(s_data_sock, &f, sizeof(f), 0,
+        int sent = sendto(s_data_sock, &x, sizeof(x), 0,
                           (struct sockaddr *)&dst, sizeof(dst));
         /* A failing socket was invisible before: sendto's result was discarded,
          * so "publishing" and "shouting into a closed fd" looked identical in

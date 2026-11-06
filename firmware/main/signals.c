@@ -5,6 +5,8 @@
 #include <string.h>
 
 #include "driver/gpio.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_timer.h"
 #include "esp_log.h"
@@ -22,6 +24,11 @@ static const char *TAG = "signals";
 #define PIN_TURN_R     GPIO_NUM_27
 #define PIN_HIGHBEAM   GPIO_NUM_14
 #define ADC_FUEL_CH    ADC_CHANNEL_6   /* GPIO34 */
+/* Bike battery through a resistor divider (e.g. 47k over 10k: x5.7, 15 V -> 2.6 V). */
+#define ADC_BATT_CH    ADC_CHANNEL_7   /* GPIO35 */
+/* A reading outside this is not a 12 V battery: an unwired pin or a fault. */
+#define BATT_MIN_MV    8000
+#define BATT_MAX_MV    16500
 
 /* A signal is stale if no edge arrived within this long. Speed gets a generous
  * window because at walking pace the pulses are genuinely far apart; tacho does
@@ -42,6 +49,8 @@ static volatile int64_t  s_tacho_last_us;
 
 static fzc_cal_t s_cal;
 static adc_oneshot_unit_handle_t s_adc;
+static adc_cali_handle_t s_batt_cali;
+static uint16_t s_batt_div_x1000;   /* 0: battery input off */
 static int64_t  s_last_sample_us;
 static uint32_t s_odo_m;
 static double   s_odo_frac_m;
@@ -105,6 +114,13 @@ void signals_init(const fzc_cal_t *cal)
         .bitwidth = ADC_BITWIDTH_DEFAULT,
     };
     adc_oneshot_config_channel(s_adc, ADC_FUEL_CH, &ch);
+    adc_oneshot_config_channel(s_adc, ADC_BATT_CH, &ch);
+#if ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
+    adc_cali_line_fitting_config_t cali = {
+        .unit_id = ADC_UNIT_1, .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT,
+    };
+    if (adc_cali_create_scheme_line_fitting(&cali, &s_batt_cali) != ESP_OK) s_batt_cali = NULL;
+#endif
 
     s_last_sample_us = esp_timer_get_time();
 
@@ -130,6 +146,35 @@ void signals_set_cal(const fzc_cal_t *cal)
  * curve is not linear in a real tank - the float arm sweeps an arc and the tank
  * is not a prism - so this is a first approximation that the calibration points
  * exist to correct later. */
+void signals_set_battery_divider(uint16_t div_x1000)
+{
+    s_batt_div_x1000 = div_x1000;
+}
+
+/* Battery voltage at the terminals: the pin voltage (eFuse-calibrated where the chip has it)
+ * times the divider ratio, averaged over a few samples to ride over ignition noise. */
+static uint16_t read_battery_mv(bool *valid)
+{
+    *valid = false;
+    if (s_batt_div_x1000 == 0) return 0;
+    int sum_mv = 0, n = 0;
+    for (int i = 0; i < 8; i++) {
+        int raw = 0, mv = 0;
+        if (adc_oneshot_read(s_adc, ADC_BATT_CH, &raw) != ESP_OK) continue;
+        if (s_batt_cali) {
+            if (adc_cali_raw_to_voltage(s_batt_cali, raw, &mv) != ESP_OK) continue;
+        } else {
+            mv = raw * 3300 / 4095;
+        }
+        sum_mv += mv;
+        n++;
+    }
+    if (n == 0) return 0;
+    uint32_t mv = (uint32_t)(sum_mv / n) * s_batt_div_x1000 / 1000u;
+    *valid = mv >= BATT_MIN_MV && mv <= BATT_MAX_MV;
+    return (uint16_t)(mv > 65535u ? 65535u : mv);
+}
+
 static uint32_t read_fuel_ml(bool *valid)
 {
     int raw = 0;
@@ -250,6 +295,7 @@ void signals_sample(fzc_state_t *out)
     out->fuel_ml = fuel_ml;
     out->odo_m = s_odo_m;
     out->gear = gear;
+    out->battery_mv = read_battery_mv(&out->battery_valid);
     out->flags =
         (speed_valid ? FZC_F_SPEED_VALID : 0) |
         (tacho_valid ? FZC_F_TACHO_VALID : 0) |
@@ -291,6 +337,8 @@ static void sample_sim(fzc_state_t *out, float dt_s)
     out->rpm = (uint16_t)rpm;
     out->fuel_ml = (uint32_t)fuel;
     out->odo_m = s_odo_m;
+    out->battery_mv = 14100;            /* engine running: charging voltage */
+    out->battery_valid = true;
     out->gear = (speed < 1.0f) ? FZC_GEAR_NEUTRAL : gear;
     out->flags = FZC_F_SPEED_VALID | FZC_F_TACHO_VALID | FZC_F_FUEL_VALID |
                  FZC_F_GEAR_OK | FZC_F_ENGINE_RUNNING | FZC_F_IGNITION |
