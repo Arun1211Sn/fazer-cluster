@@ -54,6 +54,8 @@ static uint16_t s_batt_div_x1000;   /* 0: battery input off */
 static int64_t  s_last_sample_us;
 static uint32_t s_odo_m;
 static double   s_odo_frac_m;
+static uint32_t s_sim_m;
+static double   s_sim_frac_m;
 
 static void IRAM_ATTR speed_isr(void *arg)
 {
@@ -334,15 +336,16 @@ static void sample_sim(fzc_state_t *out, float dt_s)
     fuel -= dt_s * 0.35f;
     if (fuel < 0.0f) fuel = 12000.0f;
 
-    s_odo_frac_m += (double)(speed / 3.6f) * (double)dt_s;
-    while (s_odo_frac_m >= 1.0) { s_odo_frac_m -= 1.0; s_odo_m++; }
+    /* Simulated distance has its own count: it is shown, never added to the bike's. */
+    s_sim_frac_m += (double)(speed / 3.6f) * (double)dt_s;
+    while (s_sim_frac_m >= 1.0) { s_sim_frac_m -= 1.0; s_sim_m++; }
 
     bool blink = fmodf(t, 2.0f) < 1.0f;
 
     out->speed_mps = speed / 3.6f;
     out->rpm = (uint16_t)rpm;
     out->fuel_ml = (uint32_t)fuel;
-    out->odo_m = s_odo_m;
+    out->odo_m = s_odo_m + s_sim_m;
     out->battery_mv = 14100;            /* engine running: charging voltage */
     out->battery_valid = true;
     out->gear = (speed < 1.0f) ? FZC_GEAR_NEUTRAL : gear;
