@@ -153,6 +153,12 @@ void signals_set_battery_divider(uint16_t div_x1000)
 
 /* Battery voltage at the terminals: the pin voltage (eFuse-calibrated where the chip has it)
  * times the divider ratio, averaged over a few samples to ride over ignition noise. */
+void signals_set_odo(uint32_t odo_m)
+{
+    s_odo_m = odo_m;
+    s_odo_frac_m = 0.0;
+}
+
 static uint16_t read_battery_mv(bool *valid)
 {
     *valid = false;

@@ -38,6 +38,9 @@ void signals_set_cal(const fzc_cal_t *cal);
  * so an unwired, floating pin never reads as a voltage. */
 void signals_set_battery_divider(uint16_t div_x1000);
 
+/* The distance count to continue from (the one kept in flash), metres. Call before sampling. */
+void signals_set_odo(uint32_t odo_m);
+
 /* Recompute from the edge counters. Call at the publish rate; it integrates
  * distance using the interval since the previous call. */
 void signals_sample(fzc_state_t *out);

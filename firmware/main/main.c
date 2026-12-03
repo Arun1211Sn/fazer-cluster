@@ -21,6 +21,7 @@
 #include "nvs_flash.h"
 
 #include "fzc_protocol.h"
+#include "odo_policy.h"
 #include "signals.h"
 
 static const char *TAG = "fzc";
@@ -94,6 +95,51 @@ static void cal_save(const fzc_cal_t *c)
     ESP_LOGI(TAG, "calibration saved");
 }
 
+/* ---------- odometer --------------------------------------------------- */
+
+/* The board's distance count survives power loss in NVS; the head unit adds the bike's offset. */
+#define ODO_STOP_US 5000000   /* at a standstill this long after moving: save */
+static uint32_t s_odo_saved;
+
+static void odo_load(void)
+{
+    nvs_handle_t h;
+    uint32_t m = 0;
+    if (nvs_open("fzc", NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u32(h, "odo_m", &m);
+        nvs_close(h);
+    }
+    s_odo_saved = m;
+    signals_set_odo(m);
+    ESP_LOGI(TAG, "odometer count from flash: %lu m", (unsigned long)m);
+}
+
+static void odo_save(uint32_t m)
+{
+    nvs_handle_t h;
+    if (nvs_open("fzc", NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGE(TAG, "cannot open NVS to save the odometer");
+        return;
+    }
+    if (nvs_set_u32(h, "odo_m", m) == ESP_OK && nvs_commit(h) == ESP_OK) s_odo_saved = m;
+    nvs_close(h);
+}
+
+/* Called at the publish rate with the latest sample. */
+static void odo_track(const fzc_state_t *st)
+{
+    static int64_t still_since_us;
+    int64_t now = esp_timer_get_time();
+    if (st->speed_mps > 0.1f) {
+        still_since_us = 0;
+    } else if (still_since_us == 0) {
+        still_since_us = now;
+    }
+    bool stopped = still_since_us != 0 && now - still_since_us >= ODO_STOP_US;
+    /* A simulated ride's distance is not the bike's. */
+    if (!s_cal.sim && odo_should_save(st->odo_m, s_odo_saved, stopped)) odo_save(st->odo_m);
+}
+
 /* ---------- wifi ------------------------------------------------------ */
 
 static void wifi_start_ap(void)
@@ -143,6 +189,7 @@ static void publish_task(void *arg)
     for (;;) {
         fzc_state_t st;
         signals_sample(&st);
+        odo_track(&st);
 
         fzc_frame_ext_t x = {0};
         fzc_frame_t *fp = &x.frame;
@@ -292,6 +339,7 @@ void app_main(void)
 
     cal_load(&s_cal);
     signals_init(&s_cal);
+    odo_load();
     wifi_start_ap();
 
     xTaskCreate(publish_task, "publish", 4096, NULL, 6, NULL);
